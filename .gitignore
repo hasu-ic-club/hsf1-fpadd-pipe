@@ -8,7 +8,7 @@ default.ls
 .profiling
 
 # FuseSoC libraries
-fusesoc_libraries
+fusesoc_libraries/
 
 # Build output
 build
@@ -23,7 +23,7 @@ build
 # Log files
 *.log
 
-# FPGA file
+# FPGA project files
 fpga/*
 !fpga/*.prj
 
@@ -32,3 +32,14 @@ AGENTS.md
 CLAUDE.md
 .repowise/
 .serena/
+
+# Python / uv / pytest / cocotb
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+sim_build/
+results.xml
+*.vcd
+*.fst
+*.ghw

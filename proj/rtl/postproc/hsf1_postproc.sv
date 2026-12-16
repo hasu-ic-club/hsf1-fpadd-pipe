@@ -1,42 +1,39 @@
 //+FHDR--------------------------------------------------------------------
-// Copyright (C) 2025 Hasunosora IC Design Club
-// MIT License
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this design and associated documentation files (the “Design”),
-// to deal in the Design without restriction, including without limitation
-// the rights to use, copy, modify, merge, publish, distribute, sublicense,
-// and/or sell copies of the Design, and to permit persons to whom the
-// Design is furnished to do so, subject to the following conditions:
-// The above copyright notice and this permission notice shall be included
-// in all copies or substantial portions of the Design.
+// Copyright 2025-2026 Hasunosora IC Design Club
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 //
-// THE DESIGN IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
-// EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-// IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-// TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-// DESIGN OR THE USE OR OTHER DEALINGS IN THE DESIGN.
+// Licensed under the Solderpad Hardware License v 2.1 (the "License");
+// you may not use this file except in compliance with the License, or,
+// at your option, the Apache License version 2.0.
+// You may obtain a copy of the License at
+// https://solderpad.org/licenses/SHL-2.1/
 //-------------------------------------------------------------------------
 // FILE NAME: hsf1_postproc.sv
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.2
-// VERSION DESCRIPTION: Corner-cases fixed Edition
+// RELEASE VERSION: 0.3
+// VERSION DESCRIPTION: Postprocess datapath optimization
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
 // 0.1a0      O. Tsusaki    2025/11/27    First Edition
-// 0.1a1      O. Tsusaki    2025/11/30    Move leading zero counter (LZC) to
-//                                        ALU stage for performance optimi-
-//                                        zation
-// 0.2        O. Tsusaki    2026/11/23    Process the sign situation that
-//                                        both operands are zero,
-//                                        and the rounding mode is TOWARD NEGATIVE.
-//                                        Move the overflow to infinite determination
-//                                        to post-proc stage.
-//                                        Fix the packaging and flags output.
+// 0.1a1      O. Tsusaki    2025/11/30    Move LZC to ALU stage
+// 0.2        O. Tsusaki    2026/11/23    Move overflow handling to post-proc
+// 0.3        O. Tsusaki    2026/12/16    Postprocess datapath optimization
+//                                        - Run radix-4 left shifting (shift >= 2)
+//                                          in parallel with GRS rounding and
+//                                          exponent carry (shift <= 1) instead of
+//                                          chaining them serially.
+//                                        - Move lzc < exp comparison to this stage
+//                                          and decode shift-path selection directly
+//                                          from hidden bit, exponent, and LZC.
+//                                        - Check overflow directly from exponent
+//                                          input and rounding carry without waiting
+//                                          for exponent subtraction.
+//                                        - Drive NaN/Inf exception outputs from
+//                                          propagated flags instead of running BVD
+//                                          on the packed result.
 //-------------------------------------------------------------------------
 // PURPOSE: Postprocess stage of pipelined floating point adder
 //
@@ -45,7 +42,7 @@
 // PARAMETER NAME  RANGE           DESCRIPTION             DEFAULT VALUE
 // EXPONENT_WIDTH  1-32            Exponent bit width      8
 // MANTISSA_WIDTH  1-128           Mantissa bit width      23
-// FP_ROUND_MOD    fp_round_mode_s Floating point rounding FP_ROUND_MODE_TIES_TO_EVEN
+// FP_ROUND_MODE   fp_round_mode_e Floating point rounding FP_ROUND_MODE_TIES_TO_EVEN
 //                                 mode
 //-FHDR--------------------------------------------------------------------
 
@@ -64,24 +61,27 @@ import hsf1_typedef_pkg::*;
 #(
     parameter int             EXPONENT_WIDTH = 8,
     parameter int             MANTISSA_WIDTH = 23,
-    parameter fp_round_mode_s FP_ROUND_MODE  = FP_ROUND_MODE_TIES_TO_EVEN,
-    `LP_MODULE int OP_WIDTH  = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH,
-    `LP_MODULE int LZC_WIDTH = $clog2(MANTISSA_WIDTH + 2 + 1)
+    parameter fp_round_mode_e FP_ROUND_MODE  = FP_ROUND_MODE_TIES_TO_EVEN,
+    `LP_MODULE int OP_WIDTH       = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH,
+    `LP_MODULE int LZC_DATA_WIDTH = MANTISSA_WIDTH + 2,
+    `LP_MODULE int LZC_WIDTH      = $clog2(LZC_DATA_WIDTH + 1),
+    `LP_MODULE int SFT_WIDTH      = (EXPONENT_WIDTH < LZC_WIDTH) ? EXPONENT_WIDTH : LZC_WIDTH
 )
 (
-    // Result under process input
-    input  logic             [MANTISSA_WIDTH + 1 - 1:0] mant_in,
-    input  logic             [EXPONENT_WIDTH - 1:0]     exp_in,
+    // Result under process input from ALU
+    input  logic             [MANTISSA_WIDTH:0]     mant_in,
+    input  logic             [EXPONENT_WIDTH - 1:0] exp_in,
+    input  logic             [SFT_WIDTH - 1:0]      exp_limit_in,
 
     // LZC input
-    input  logic             [LZC_WIDTH - 1:0]          lzc_in,
+    input  logic             [LZC_WIDTH - 1:0]      lzc_in,
 
     // Flags
-    input  alu_flags_s                                  flags_in,
+    input  alu_flags_s                              flags_in,
 
     // Output
-    output logic             [OP_WIDTH - 1:0]           result_out,
-    output exception_flags_s                            exception_out
+    output logic             [OP_WIDTH - 1:0]       result_out,
+    output exception_flags_s                        exception_out
 );
 
 `HSF1_FP_TYPEDEF(EXPONENT_WIDTH, MANTISSA_WIDTH);
@@ -89,117 +89,90 @@ import hsf1_typedef_pkg::*;
 `HSF1_EXPONENT_TYPEDEF(EXPONENT_WIDTH);
 `HSF1_EXT_MANT_TYPEDEF(MANTISSA_WIDTH);
 
-localparam    fp_exp_t MAX_EXPONENT      = {EXPONENT_WIDTH{1'b1}};          // Exponent all 1 (overflowed)
-localparam    fp_exp_t EDGE_EXPONENT     = MAX_EXPONENT - 1;                // This is the real valid maximum exponent
+localparam       fp_exp_t MAX_EXPONENT  = {EXPONENT_WIDTH{1'b1}};
+localparam       fp_exp_t EDGE_EXPONENT = MAX_EXPONENT - fp_exp_t'(1);
 
-typedef logic [LZC_WIDTH - 1:0] lzc_t;
+typedef logic [LZC_WIDTH - 1:0]          lzc_t;
+typedef logic [SFT_WIDTH - 1:0]          sft_t;
+typedef logic [$bits(fp_ext_mant_t) : 0] sft_guard_mant_t;
 
-// Zero
-logic                  mant_all_zero;
+// For linter
+logic                     _unused_ok;
 
-// Hidden bit
-logic                  hidden_bit;
+// Normalization shift control
+logic                     hidden_bit;
+logic                     exp_gt_one;
+logic                     exp_ge_3;
+logic                     need_lshift;
+logic                     lzc_lt_exp;
+sft_t                     lshift_amount;
+logic                     sft_ge_2;
+logic                     sft_eq_1;
 
-// Leading zero count of result mantissa for normalize
-lzc_t                  mant_result_lzc;
-logic                  lzc_lt_exp;
+// Rounding path (shift <= 1)
+fp_ext_mant_t             mant_sft01;
+grs_s                     grs_sft01;
+fp_ext_mant_t             rnd_mant;
+logic                     grs_rnd_up;
+logic                     exp_carry;
+logic                     eff_exp_carry;
 
-// Overflow flags
-logic                  promote_subnormal;
-logic                  finite_ovfl;
-logic                  ovfl_to_inf;
+// Left-shift path (shift >= 2)
+sft_guard_mant_t          lshifted_ext;
+fp_mant_t                 lshifted_mant;
 
-// Left shift amount for normalize
-fp_exp_t               lshift_amount;
+// Exponent, overflow, and packed result
+fp_exp_t                  ralign_exp;
+fp_exp_t                  result_exp;
+fp_mant_t                 result_mant;
+logic                     finite_ovfl;
+logic                     ovfl_to_inf;
+fp_s                      result_fp;
 
-// Re-aligned result (left shifted)
-fp_ext_mant_t          ralign_lsft_mant;
-grs_s                  ralign_lsft_grs;
-fp_exp_t               ralign_exp;
+assign hidden_bit           = mant_in[MANTISSA_WIDTH];
 
-// Rounded mantissa
-fp_ext_mant_t          rnd_mant;
-logic                  rnd_cout;
+`GENERATE_START
+if (EXPONENT_WIDTH > 1) begin : g_exp_range_gt1
+    assign exp_gt_one = exp_in >= fp_exp_t'(2);
+    assign exp_ge_3   = exp_in >= fp_exp_t'(3);
+end : g_exp_range_gt1
+else begin : g_exp_range_eq1
+    assign exp_gt_one = 1'b0;
+    assign exp_ge_3   = 1'b0;
+end : g_exp_range_eq1
 
-// Final result
-fp_mant_t              result_mant;
-fp_exp_t               result_exp;
-logic                  final_rnd_to_inf;
+// Compare LZC against exponent
+if (EXPONENT_WIDTH > LZC_WIDTH) begin : g_exp_wider_than_lzc
+    logic exp_high_nonzero;
 
-fp_s                   result_fp;
+    assign exp_high_nonzero = |exp_in[EXPONENT_WIDTH - 1:LZC_WIDTH];
+    assign lzc_lt_exp       = exp_high_nonzero || (lzc_in < exp_in[LZC_WIDTH - 1:0]);
+end : g_exp_wider_than_lzc
+else begin : g_exp_narrower_or_eq_lzc
+    assign lzc_lt_exp       = lzc_in < lzc_t'(exp_in);
+end : g_exp_narrower_or_eq_lzc
+`GENERATE_END
 
-// Assign all zero determination
-// Fix on 0.2, use the input flag for mantissa sum zero
-assign mant_all_zero     = flags_in.mant_sum_zero;
+assign need_lshift          = !hidden_bit && exp_gt_one;
+assign sft_ge_2             = !hidden_bit && exp_ge_3 && (|lzc_in[LZC_WIDTH - 1:1]);
+assign sft_eq_1             = need_lshift && !sft_ge_2;
 
-// Assign the hidden bit
-assign hidden_bit        = mant_in[MANTISSA_WIDTH];
-
-// LZC of mantissa result
-assign mant_result_lzc   = lzc_in;
-
-// Determine the normalize left shift amount
-assign lzc_lt_exp        = flags_in.lzc_lt_exp;
-
-always_comb begin : lshift_amount_dete
-    if (!hidden_bit && (exp_in != 'd1) && (exp_in != 'd0)) begin
-        if (lzc_lt_exp) begin
-            // Not a denormalized number, to shift left with leading zeros of mantissa
-            lshift_amount = fp_exp_t'(mant_result_lzc);
-        end
-        else begin
-            // Count of leading zero(s) large than exponent can handle,
-            // convert to the denormalized number by shift out all exponent
-            lshift_amount = exp_in - 'd1;
-        end
+always_comb begin : lshift_amount_sel
+    if (need_lshift) begin
+        lshift_amount = lzc_lt_exp ? lzc_in[SFT_WIDTH - 1:0] : exp_limit_in;
     end
     else begin
         lshift_amount = '0;
     end
-end : lshift_amount_dete
+end : lshift_amount_sel
 
-// Left shifter w/ GRS for re-align
-hsf1_grs_lshift
-#(
-    .DATA_WIDTH      ($bits(fp_ext_mant_t)),
-    .SFT_AMOUNT_WIDTH($bits(fp_exp_t)     )
-)
-grs_lshift_inst
-(
-    .grs_in  (flags_in.grs    ),
-    .data_in (mant_in         ),
-    .sft_in  (lshift_amount   ),
-    .data_out(ralign_lsft_mant),
-    .grs_out (ralign_lsft_grs )
-);
+// Rounding path (shift <= 1)
+assign mant_sft01           = sft_eq_1 ?
+    {mant_in[MANTISSA_WIDTH - 1:0], flags_in.grs.guard} : mant_in;
 
-// Realign exponent (left shift)
-always_comb begin : ralign_exp_dete
-    if (flags_in.result_nan || flags_in.result_inf) begin
-        // All ones exponent means NaN or Inf
-        ralign_exp = '1;
-    end
-    else if (mant_all_zero) begin
-        // All zero
-        ralign_exp = '0;
-    end
-    else if (!hidden_bit) begin
-        if (lzc_lt_exp && (exp_in != 'd1) && (exp_in != 'd0)) begin
-            // Right shift for realign
-            ralign_exp = exp_in - mant_result_lzc;
-        end
-        else begin
-            // Zero / denormalized number
-            ralign_exp = '0;
-        end
-    end
-    else begin
-        // Normal
-        ralign_exp = exp_in;
-    end
-end : ralign_exp_dete
+assign grs_sft01            = sft_eq_1 ?
+    '{guard: flags_in.grs.round, round: flags_in.grs.sticky, sticky: 1'b0} : flags_in.grs;
 
-// GRS rounding
 hsf1_grs_round
 #(
     .MANTISSA_WIDTH(MANTISSA_WIDTH),
@@ -208,114 +181,100 @@ hsf1_grs_round
 grs_round_inst
 (
     .sign_in     (flags_in.result_sign),
-    .ext_mant_in (ralign_lsft_mant    ),
-    .grs_in      (ralign_lsft_grs     ),
+    .ext_mant_in (mant_sft01          ),
+    .grs_in      (grs_sft01           ),
     .rnd_mant_out(rnd_mant            ),
-    .rnd_cout    (rnd_cout            )
+    .rnd_cout    (                    ),
+    .rnd_up_out  (grs_rnd_up          )
 );
 
-// Add on 0.2
-// Determine the overflow flags
+// Exponent carry from rounding
+assign exp_carry            = (&mant_sft01[MANTISSA_WIDTH - 1:0]) && grs_rnd_up;
+assign eff_exp_carry        = !sft_ge_2 && exp_carry;
 
-// A denormalized number overflowed to normalized
-assign promote_subnormal = (ralign_exp == '0) && rnd_mant[MANTISSA_WIDTH];
+// Left shifter for shift >= 2
+hsf1_lshift
+#(
+    .DATA_WIDTH      (LZC_DATA_WIDTH),
+    .SFT_AMOUNT_WIDTH(SFT_WIDTH     ),
+    .RADIX_EXP2      (2             )
+)
+lshift_inst
+(
+    .data_in ({mant_in, flags_in.grs.guard}),
+    .sft_in  (lshift_amount                ),
+    .data_out(lshifted_ext                 )
+);
 
-// Overflow to finite max
-always_comb begin : finite_ovfl_dete
-    if (flags_in.result_nan || flags_in.result_pass) begin
-        finite_ovfl = '0;
+assign lshifted_mant        = lshifted_ext[1 +: MANTISSA_WIDTH];
+
+// Normalized exponent prior to rounding carry
+always_comb begin : ralign_exp_sel
+    if (hidden_bit) begin
+        ralign_exp = exp_in;
     end
-    else if ((EXPONENT_WIDTH == 1) && promote_subnormal) begin
-        finite_ovfl = '1;
-    end
-    else if ((ralign_exp == MAX_EXPONENT) || (rnd_cout && (ralign_exp == EDGE_EXPONENT))) begin
-        finite_ovfl = '1;
+    else if (lzc_lt_exp) begin
+        ralign_exp = exp_in - fp_exp_t'(lzc_in);
     end
     else begin
-        finite_ovfl = '0;
+        // Subnormal result
+        ralign_exp = '0;
     end
-end : finite_ovfl_dete
+end : ralign_exp_sel
 
-// Determine what should the core do when there was really a overflow occurred
-// by differente rounding mode
+// Overflow detection
 `GENERATE_START
-if (FP_ROUND_MODE == FP_ROUND_MODE_TIES_TO_EVEN) begin : ovfl_inf_ties_even
-    assign ovfl_to_inf = '1;
-end : ovfl_inf_ties_even
-else if (FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_POSITIVE) begin : ovfl_inf_to_pos
-    assign ovfl_to_inf = !flags_in.result_sign;
-end : ovfl_inf_to_pos
-else if (FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_NEGATIVE) begin : ovfl_inf_to_neg
-    assign ovfl_to_inf = flags_in.result_sign;
-end : ovfl_inf_to_neg
-else begin : ovfl_inf_other
-    assign ovfl_to_inf = '0;
-end : ovfl_inf_other
+if (EXPONENT_WIDTH > 1) begin : g_multi_bit_exp_ovfl
+    assign finite_ovfl = !flags_in.result_pass && !flags_in.mant_sum_zero && hidden_bit &&
+        ((exp_in == MAX_EXPONENT) || (exp_carry && (exp_in == EDGE_EXPONENT)));
+end : g_multi_bit_exp_ovfl
+else begin : g_single_bit_exp_ovfl
+    assign finite_ovfl = !flags_in.result_pass && !flags_in.mant_sum_zero &&
+        (hidden_bit ? (exp_in == MAX_EXPONENT) : eff_exp_carry);
+end : g_single_bit_exp_ovfl
 `GENERATE_END
 
-// Final realign / fix
-// Fix and add on 0.2, use new method to determine the overflow
-always_comb begin : final_fix
-    if (finite_ovfl) begin
-        if (ovfl_to_inf) begin
-            result_exp       = MAX_EXPONENT;
-            result_mant      = '0;
-            final_rnd_to_inf = '1;
-        end
-        else begin
-            result_exp       = EDGE_EXPONENT;
-            result_mant      = '1;
-            final_rnd_to_inf = '0;
-        end
-    end
-    else if (rnd_cout) begin
-        // Round and overflow to next exponent
-        result_exp       = ralign_exp + 'd1;                // Right shift for re-align
-        result_mant      = rnd_mant[1 +: $bits(fp_mant_t)]; // Right shift 1 bit and hidden bit truncate
-        final_rnd_to_inf = '0;
-    end
-    else if (promote_subnormal) begin
-        // A denormalized number overflowed to normalized
-        result_exp       = EXPONENT_WIDTH'(1);
-        result_mant      = rnd_mant[0 +: $bits(fp_mant_t)]; // Hidden bit truncate
-        final_rnd_to_inf = '0;
-    end
-    else begin
-        // Normal
-        result_exp       = ralign_exp;
-        result_mant      = rnd_mant[0 +: $bits(fp_mant_t)]; // Hidden bit truncate
-        final_rnd_to_inf = '0;
-    end
-end : final_fix
+assign ovfl_to_inf          = (FP_ROUND_MODE == FP_ROUND_MODE_TIES_TO_EVEN) ||
+    ((FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_POSITIVE) && !flags_in.result_sign) ||
+    ((FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_NEGATIVE) && flags_in.result_sign);
 
-// Result output
+// Final exponent and mantissa
+assign result_exp           = ralign_exp + fp_exp_t'(eff_exp_carry);
+assign result_mant          = sft_ge_2 ? lshifted_mant : rnd_mant[MANTISSA_WIDTH - 1:0];
+
+// Final packed output selection
 always_comb begin : result_mux
-    if (flags_in.result_nan) begin
-        // Generate a NaN number
-        result_fp.sign     = '0;
-        result_fp.mantissa = $bits(fp_mant_t)'(1);
-        result_fp.exp      = '1;
-    end
-    else if (flags_in.result_pass) begin
-        // Directly pass the number
+    if (flags_in.result_pass) begin
         result_fp.sign     = flags_in.result_sign;
-        result_fp.mantissa = mant_in[0 +: $bits(fp_mant_t)];
         result_fp.exp      = exp_in;
+        result_fp.mantissa = mant_in[MANTISSA_WIDTH - 1:0];
+    end
+    else if (flags_in.mant_sum_zero) begin
+        result_fp.sign     = (FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_NEGATIVE);
+        result_fp.exp      = '0;
+        result_fp.mantissa = '0;
+    end
+    else if (finite_ovfl) begin
+        result_fp.sign     = flags_in.result_sign;
+        result_fp.exp      = ovfl_to_inf ? MAX_EXPONENT : EDGE_EXPONENT;
+        result_fp.mantissa = ovfl_to_inf ? '0 : '1;
     end
     else begin
-        // Fix on 0.2, determine the all zero sign by rounding mode
-        result_fp.sign     = mant_all_zero ?
-        (FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_NEGATIVE) :
-        flags_in.result_sign;
-        result_fp.mantissa = result_mant;
+        result_fp.sign     = flags_in.result_sign;
         result_fp.exp      = result_exp;
+        result_fp.mantissa = result_mant;
     end
 end : result_mux
 
-assign result_out        = result_fp;
+assign result_out           = result_fp;
 
 // Exception flags output
-assign exception_out.nan = flags_in.result_nan;
-assign exception_out.inf = !flags_in.result_nan && (flags_in.result_inf || final_rnd_to_inf);
+assign exception_out.is_nan = flags_in.result_pass && flags_in.pass_nan;
+assign exception_out.is_inf = (flags_in.result_pass && flags_in.pass_inf) ||
+    (finite_ovfl && ovfl_to_inf);
+
+// For linter
+assign _unused_ok           = &{1'b0, rnd_mant[MANTISSA_WIDTH],
+        lshifted_ext[MANTISSA_WIDTH + 1], lshifted_ext[0]};
 
 endmodule : hsf1_postproc

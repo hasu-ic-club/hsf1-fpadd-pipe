@@ -1,51 +1,48 @@
 //+FHDR--------------------------------------------------------------------
-// Copyright (C) 2025 Hasunosora IC Design Club
-// MIT License
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this design and associated documentation files (the “Design”),
-// to deal in the Design without restriction, including without limitation
-// the rights to use, copy, modify, merge, publish, distribute, sublicense,
-// and/or sell copies of the Design, and to permit persons to whom the
-// Design is furnished to do so, subject to the following conditions:
-// The above copyright notice and this permission notice shall be included
-// in all copies or substantial portions of the Design.
+// Copyright 2025-2026 Hasunosora IC Design Club
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 //
-// THE DESIGN IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
-// EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-// IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-// TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-// DESIGN OR THE USE OR OTHER DEALINGS IN THE DESIGN.
+// Licensed under the Solderpad Hardware License v 2.1 (the "License");
+// you may not use this file except in compliance with the License, or,
+// at your option, the Apache License version 2.0.
+// You may obtain a copy of the License at
+// https://solderpad.org/licenses/SHL-2.1/
 //-------------------------------------------------------------------------
 // FILE NAME: hsf1_fpadd_pipe.sv
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.2
-// VERSION DESCRIPTION: Corner-cases fixed Edition
+// RELEASE VERSION: 0.3
+// VERSION DESCRIPTION: Datapath and pipeline control optimization
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
 // 0.1a0      O. Tsusaki    2025/11/26    First Edition
-// 0.1a1      O. Tsusaki    2025/11/30    Performance optimization by
-//                                        move some logic units backward
-//                                        to early stages
-//                                        Move leading zero counter (LZC) to
-//                                        ALU stage for performance optimi-
-//                                        zation
-// 0.2        O. Tsusaki    2026/11/23    Passing the rounding mode to pre-process
-//                                        stage to handle the both zero saturation
+// 0.1a1      O. Tsusaki    2025/11/30    Move right pre-align to preproc and
+//                                        LZC to ALU stage
+// 0.2        O. Tsusaki    2026/11/23    Fix corner cases for zero sign and overflow
+// 0.3        O. Tsusaki    2026/12/16    Datapath and pipeline control optimization
+//                                        - Replace intermediate skid buffers with
+//                                          shared-enable DFF stages and a valid
+//                                          shift register, keeping only one skid
+//                                          buffer at the output to reduce area
+//                                          and control fanout.
+//                                        - Add EN_LAST_CTRL_PIPE to register READY
+//                                          at the output stage for timing closure
+//                                          in cascaded pipelines.
+//                                        - Update inter-stage connections for the
+//                                          optimized preproc, ALU, and postproc
+//                                          stages.
 //-------------------------------------------------------------------------
 // PURPOSE: Pipelined floating-point adder
 //
 //-------------------------------------------------------------------------
 // PARAMETERS:
-// PARAMETER NAME  RANGE           DESCRIPTION             DEFAULT VALUE
-// EXPONENT_WIDTH  1-32            Exponent bit width      8
-// MANTISSA_WIDTH  1-128           Mantissa bit width      23
-// FP_ROUND_MODE   fp_round_mode_s Floating point rounding FP_ROUND_MODE_TIES_TO_EVEN
-//                                 mode
+// PARAMETER NAME    RANGE           DESCRIPTION                    DEFAULT VALUE
+// EXPONENT_WIDTH    1-32            Exponent bit width             8
+// MANTISSA_WIDTH    1-128           Mantissa bit width             23
+// FP_ROUND_MODE     fp_round_mode_e Floating point rounding mode   FP_ROUND_MODE_TIES_TO_EVEN
+// EN_LAST_CTRL_PIPE bool_e          Register READY on last stage   BOOL_FALSE
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
@@ -62,9 +59,10 @@ module hsf1_fpadd_pipe
 import hs_ifr_misc_typedefs_pkg::*;
 import hsf1_typedef_pkg::*;
 #(
-    parameter int             EXPONENT_WIDTH = 8,
-    parameter int             MANTISSA_WIDTH = 23,
-    parameter fp_round_mode_s FP_ROUND_MODE  = FP_ROUND_MODE_TIES_TO_EVEN,
+    parameter int             EXPONENT_WIDTH    = 8,
+    parameter int             MANTISSA_WIDTH    = 23,
+    parameter fp_round_mode_e FP_ROUND_MODE     = FP_ROUND_MODE_TIES_TO_EVEN,
+    parameter bool_e          EN_LAST_CTRL_PIPE = BOOL_FALSE,
     `LP_MODULE int OP_WIDTH = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH
 )
 (
@@ -90,27 +88,33 @@ import hsf1_typedef_pkg::*;
 );
 
 `HSF1_FP_TYPEDEF(EXPONENT_WIDTH, MANTISSA_WIDTH);
-
-`HSF1_MANTISSA_TYPEDEF(MANTISSA_WIDTH);
 `HSF1_EXPONENT_TYPEDEF(EXPONENT_WIDTH);
-
 `HSF1_EXT_MANT_TYPEDEF(MANTISSA_WIDTH);
 
-localparam        int LZC_WIDTH             = $clog2(MANTISSA_WIDTH + 2 + 1);
-typedef logic [LZC_WIDTH - 1:0] lzc_t;
+localparam        int NUM_STAGES            = 3;
+localparam        int NUM_STAGE_EXCEPT_SKID = NUM_STAGES - 1;
+localparam        int ALIGNED_WIDTH         = MANTISSA_WIDTH + 1 + $bits(grs_s);
+localparam        int LZC_DATA_WIDTH        = MANTISSA_WIDTH + 2;
+localparam        int LZC_WIDTH             = $clog2(LZC_DATA_WIDTH + 1);
+localparam        int SFT_WIDTH             = (EXPONENT_WIDTH < LZC_WIDTH) ? EXPONENT_WIDTH : LZC_WIDTH;
+
+typedef logic [ALIGNED_WIDTH - 1:0] aligned_mant_t;
+typedef logic [LZC_WIDTH - 1:0]     lzc_t;
+typedef logic [SFT_WIDTH - 1:0]     sft_t;
 
 // Packed structures for inter-stage data path
 typedef struct packed
 {
     fp_exp_t        exp_result;
     fp_ext_mant_t   mant_x;
-    fp_ext_mant_t   mant_y;
+    aligned_mant_t  mant_y_eff;
     preproc_flags_s flags;
 } preproc_alu_dp_s;
 
 typedef struct packed
 {
     fp_exp_t      exp_result;
+    sft_t         exp_limit;
     fp_ext_mant_t mant_result;
     lzc_t         lzc;
     alu_flags_s   flags;
@@ -122,12 +126,12 @@ typedef struct packed
     exception_flags_s exception_flags;
 } postproc_out_dp_s;
 
-// Inter-stage handshake
-logic                 preproc_alu_hs_valid;
-logic                 preproc_alu_hs_ready;
+// Pipeline global enable
+logic                 pipe_en;
 
-logic                 alu_postproc_hs_valid;
-logic                 alu_postproc_hs_ready;
+// Inter-stage handshake
+logic                 out_skid_valid;
+logic                 out_skid_ready;
 
 // Inter-stage data path
 preproc_alu_dp_s      preproc_out;
@@ -139,6 +143,23 @@ alu_postproc_dp_s     postproc_in;
 postproc_out_dp_s     postproc_out;
 postproc_out_dp_s     output_dp;
 
+// Pipeline control
+hs_dpath_sfr_ce #(
+    .RESET_VALUE(1'b0                 ),
+    .LATENCY    (NUM_STAGE_EXCEPT_SKID),
+    .DATA_TYPE  (logic                )
+)
+in_valid_sfr_inst (
+    .clk    (clk           ),
+    .aresetn(aresetn       ),
+    .ce     (pipe_en       ),
+    .din    (op_valid      ),
+    .dout   (out_skid_valid)
+);
+
+assign pipe_en       = out_skid_ready || !out_skid_valid;
+assign op_ready      = pipe_en;
+
 // Stage I: Pre-process stage
 hsf1_preproc
 #(
@@ -148,37 +169,24 @@ hsf1_preproc
 )
 preproc_inst
 (
-    .op_a_in   (op_a_in               ),
-    .op_b_in   (op_b_in               ),
-    .mant_x_out(preproc_out.mant_x    ),
-    .mant_y_out(preproc_out.mant_y    ),
-    .exp_result(preproc_out.exp_result),
-    .flags     (preproc_out.flags     )
+    .op_a_in       (op_a_in               ),
+    .op_b_in       (op_b_in               ),
+    .mant_x_out    (preproc_out.mant_x    ),
+    .mant_y_eff_out(preproc_out.mant_y_eff),
+    .exp_result_out(preproc_out.exp_result),
+    .flags_out     (preproc_out.flags     )
 );
 
 // Pipeline slice between pre-process and ALU
-hs_dpath_skid_buffer
-#(
-    .FULL_THROUGHPUT(BOOL_TRUE              ),
-    .CTRL_PIPE      (BOOL_FALSE             ),
-    .DATA_PIPE      (BOOL_TRUE              ),
-    .STROBE_UNIT    ($bits(preproc_alu_dp_s)),
-    .DATA_TYPE      (preproc_alu_dp_s       )
+hs_unit_dff_noreset_ce #(
+    .DATA_TYPE(preproc_alu_dp_s)
 )
 preproc_alu_pipe_inst
 (
-    .clk       (clk                 ),
-    .aresetn   (aresetn             ),
-    .in_data   (preproc_out         ),
-    .in_valid  (op_valid            ),
-    .in_last   ('0                  ),
-    .in_ready  (op_ready            ),
-    .in_strobe ('0                  ),
-    .out_data  (alu_in              ),
-    .out_valid (preproc_alu_hs_valid),
-    .out_last  (                    ),
-    .out_ready (preproc_alu_hs_ready),
-    .out_strobe(                    )
+    .clk (clk        ),
+    .ce  (pipe_en    ),
+    .din (preproc_out),
+    .dout(alu_in     )
 );
 
 // Stage II: ALU
@@ -189,40 +197,27 @@ hsf1_alu
 )
 alu_inst
 (
-    .mant_x_in      (alu_in.mant_x      ),
-    .mant_y_in      (alu_in.mant_y      ),
-    .exp_result_in  (alu_in.exp_result  ),
-    .flags_in       (alu_in.flags       ),
-    .exp_result_out (alu_out.exp_result ),
+    .mant_x_in      (alu_in.mant_x     ),
+    .mant_y_eff_in  (alu_in.mant_y_eff ),
+    .exp_result_in  (alu_in.exp_result ),
+    .flags_in       (alu_in.flags      ),
+    .exp_result_out (alu_out.exp_result),
+    .exp_limit_out  (alu_out.exp_limit ),
     .mant_result_out(alu_out.mant_result),
-    .mant_lzc_out   (alu_out.lzc        ),
-    .flags_out      (alu_out.flags      )
+    .mant_lzc_out   (alu_out.lzc       ),
+    .flags_out      (alu_out.flags     )
 );
 
 // Pipeline slice between ALU and post-process
-hs_dpath_skid_buffer
-#(
-
-    .FULL_THROUGHPUT(BOOL_TRUE               ),
-    .CTRL_PIPE      (BOOL_FALSE              ),
-    .DATA_PIPE      (BOOL_TRUE               ),
-    .STROBE_UNIT    ($bits(alu_postproc_dp_s)),
-    .DATA_TYPE      (alu_postproc_dp_s       )
+hs_unit_dff_noreset_ce #(
+    .DATA_TYPE(alu_postproc_dp_s)
 )
 alu_postproc_pipe_inst
 (
-    .clk       (clk                  ),
-    .aresetn   (aresetn              ),
-    .in_data   (alu_out              ),
-    .in_valid  (preproc_alu_hs_valid ),
-    .in_last   ('0                   ),
-    .in_ready  (preproc_alu_hs_ready ),
-    .in_strobe ('0                   ),
-    .out_data  (postproc_in          ),
-    .out_valid (alu_postproc_hs_valid),
-    .out_last  (                     ),
-    .out_ready (alu_postproc_hs_ready),
-    .out_strobe(                     )
+    .clk (clk        ),
+    .ce  (pipe_en    ),
+    .din (alu_out    ),
+    .dout(postproc_in)
 );
 
 // Stage III: Post-process
@@ -236,42 +231,41 @@ postproc_inst
 (
     .mant_in      (postproc_in.mant_result     ),
     .exp_in       (postproc_in.exp_result      ),
+    .exp_limit_in (postproc_in.exp_limit       ),
     .lzc_in       (postproc_in.lzc             ),
     .flags_in     (postproc_in.flags           ),
     .result_out   (postproc_out.result         ),
     .exception_out(postproc_out.exception_flags)
 );
 
-// Pipeline slice between post-process and output
-
+// Pipeline slice (final skid buffer) between post-process and output
 hs_dpath_skid_buffer
 #(
-
     .FULL_THROUGHPUT(BOOL_TRUE               ),
-    .CTRL_PIPE      (BOOL_FALSE              ),
+    .CTRL_PIPE      (EN_LAST_CTRL_PIPE       ),
     .DATA_PIPE      (BOOL_TRUE               ),
     .STROBE_UNIT    ($bits(postproc_out_dp_s)),
     .DATA_TYPE      (postproc_out_dp_s       )
 )
 postproc_out_pipe_inst
 (
-    .clk       (clk                  ),
-    .aresetn   (aresetn              ),
-    .in_data   (postproc_out         ),
-    .in_valid  (alu_postproc_hs_valid),
-    .in_last   ('0                   ),
-    .in_ready  (alu_postproc_hs_ready),
-    .in_strobe ('0                   ),
-    .out_data  (output_dp            ),
-    .out_valid (result_valid         ),
-    .out_last  (                     ),
-    .out_ready (result_ready         ),
-    .out_strobe(                     )
+    .clk       (clk           ),
+    .aresetn   (aresetn       ),
+    .in_data   (postproc_out  ),
+    .in_valid  (out_skid_valid),
+    .in_last   ('0            ),
+    .in_ready  (out_skid_ready),
+    .in_strobe ('0            ),
+    .out_data  (output_dp     ),
+    .out_valid (result_valid  ),
+    .out_last  (              ),
+    .out_ready (result_ready  ),
+    .out_strobe(              )
 );
 
 assign result_out    = output_dp.result;
 assign exception_out = |output_dp.exception_flags;
-assign nan_out       = output_dp.exception_flags.nan;
-assign inf_out       = output_dp.exception_flags.inf;
+assign nan_out       = output_dp.exception_flags.is_nan;
+assign inf_out       = output_dp.exception_flags.is_inf;
 
 endmodule : hsf1_fpadd_pipe

@@ -1,22 +1,12 @@
 //+FHDR--------------------------------------------------------------------
-// Copyright (C) 2025 Hasunosora IC Design Club
-// MIT License
-// Permission is hereby granted, free of charge, to any person obtaining a 
-// copy of this design and associated documentation files (the “Design”), 
-// to deal in the Design without restriction, including without limitation 
-// the rights to use, copy, modify, merge, publish, distribute, sublicense, 
-// and/or sell copies of the Design, and to permit persons to whom the 
-// Design is furnished to do so, subject to the following conditions:
-// The above copyright notice and this permission notice shall be included 
-// in all copies or substantial portions of the Design.
+// Copyright 2025-2026 Hasunosora IC Design Club
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 //
-// THE DESIGN IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, 
-// EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF 
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. 
-// IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, 
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, 
-// TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE 
-// DESIGN OR THE USE OR OTHER DEALINGS IN THE DESIGN.
+// Licensed under the Solderpad Hardware License v 2.1 (the "License");
+// you may not use this file except in compliance with the License, or,
+// at your option, the Apache License version 2.0.
+// You may obtain a copy of the License at
+// https://solderpad.org/licenses/SHL-2.1/
 //-------------------------------------------------------------------------
 // FILE NAME: hsf1_bvd.sv
 // AUTHOR:    Onodera Tsusaki
@@ -65,6 +55,9 @@ module hsf1_bvd
 
 `HSF1_FP_TYPEDEF(EXPONENT_WIDTH, MANTISSA_WIDTH);
 
+// For linter
+logic _unused_ok;
+
 // FP format structure
 fp_s  op_in_fp;
 
@@ -73,7 +66,7 @@ logic exp_all_ones;
 logic exp_zero;
 logic mantissa_not_zero;
 
-// Assign to FP format strucuture
+// Assign to FP format structure
 assign op_in_fp          = fp_s'(op_in);
 
 // Sub-field all 0/1 detection
@@ -86,5 +79,8 @@ assign is_nan            = exp_all_ones && mantissa_not_zero;   // Exponent max 
 assign is_inf            = exp_all_ones && ~mantissa_not_zero;  // Exponent max and mantissa zero
 assign is_denorm         = exp_zero && mantissa_not_zero;       // Exponent zero but mantissa not zero
 assign is_zero           = exp_zero && !mantissa_not_zero;      // Mantissa and exponent zero
+
+// For linter
+assign _unused_ok        = &{1'b0, op_in_fp.sign};
 
 endmodule : hsf1_bvd

@@ -1,100 +1,156 @@
 CAPI=2:
-name: hasunosora:arith:fpadd_pipe:0.2
+
+# Copyright 2025-2026 Hasunosora IC Design Club
+# Solderpad Hardware License, Version 2.1, see LICENSE.SHL-2.1 for details.
+# SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+
+name: hasunosora:arith:fpadd_pipe:0.3
 description: Pipelined Parameterized Precision Floating Point Adder
 
 filesets:
   include:
     files:
-      - include/hsf1_macros.svh:
-          is_include_file: true
+    - include/hsf1_macros.svh:
+        is_include_file: true
     file_type: systemVerilogSource
   pkg:
     depend:
-      - ">=hasunosora:infra:include:0.1a0"
-      - ">=hasunosora:infra:typedefs_pkg:0.1a0"
+    - ">=hasunosora:infra:include:0.1a0"
+    - ">=hasunosora:infra:typedefs_pkg:0.1a0"
     files:
-      - pkg/hsf1_typedef_pkg.sv
+    - pkg/hsf1_typedef_pkg.sv
     file_type: systemVerilogSource
   rtl:
     depend:
-      - ">=hasunosora:infra:include:0.1a0"
-      - ">=hasunosora:infra:typedefs_pkg:0.1a0"
-      - ">=hasunosora:dpath:skid_buffer:0.1a0"
+    - ">=hasunosora:infra:include:0.1a0"
+    - ">=hasunosora:infra:typedefs_pkg:0.1a0"
+    - ">=hasunosora:unit:dff_noreset_ce:0.1a0"
+    - ">=hasunosora:dpath:sfr_ce:0.1a0"
+    - ">=hasunosora:dpath:skid_buffer:0.1a0"
     files:
-      - rtl/alu/hsf1_alu.sv
-      - rtl/alu/hsf1_cadder.sv
-      - rtl/common/hsf1_grs_lshift.sv
-      - rtl/common/hsf1_grs_rshift.sv
-      - rtl/common/hsf1_lzc.sv
-      - rtl/postproc/hsf1_grs_round.sv
-      - rtl/postproc/hsf1_postproc.sv
-      - rtl/preproc/hsf1_bvd.sv
-      - rtl/preproc/hsf1_preproc.sv
-      - rtl/preproc/hsf1_sp_result_gen.sv
-      - rtl/hsf1_fpadd_pipe.sv
+    - rtl/preproc/hsf1_bvd.sv
+    - rtl/preproc/hsf1_sp_result_gen.sv
+    - rtl/preproc/hsf1_preproc.sv
+    - rtl/common/hsf1_lshift.sv
+    - rtl/common/hsf1_narrow_jam_rshift.sv
+    - rtl/common/hsf1_hblzc.sv
+    - rtl/alu/hsf1_cadder.sv
+    - rtl/alu/hsf1_alu.sv
+    - rtl/postproc/hsf1_grs_round.sv
+    - rtl/postproc/hsf1_postproc.sv
+    - rtl/hsf1_fpadd_pipe.sv
     file_type: systemVerilogSource
   cocotb_wrapper:
     files:
-      - tb/hsf1_cocotb_duv_top.sv
+    - tb/hsf1_fpadd_pipe_tb_wrap.sv
     file_type: systemVerilogSource
-  cocotb:
+  eval_constraint:
     files:
-      - tb/cocotb/hsf1_wrapper_test.py : {file_type: user, copyto: .}
-      - tb/cocotb/FloatingPoint.py : {file_type: user, copyto: .}
-      - tb/cocotb/FpAdderAgent.py : {file_type: user, copyto: .}
-      - tb/cocotb/FpAdderScoreboard.py : {file_type: user, copyto: .}
-      - tb/cocotb/FpAdderTestbench.py : {file_type: user, copyto: .}
-      - tb/cocotb/FpAdderTransactions.py : {file_type: user, copyto: .}
-  sim_script:
+    - constraints/fpga_eval/eval_timing_constraint.sdc
+    file_type: sdc
+  dc_scripts:
     files:
-      - tb/script/xrun.tcl: {copyto: xrun_debug.tcl}
-    file_type: user
+    - scripts/dc/synth.tcl:
+        file_type: user
+        copyto: synth.tcl
+  asic_eval_constraint_tcbn16:
+    files:
+    - constraints/asic_eval/tcbn16/eval_timing_constraint_16nm.sdc:
+        file_type: user
+        copyto: eval_timing_constraint_16nm.sdc
 
 parameters:
-  EXPONENT_WIDTH: {datatype: int, paramtype: vlogparam, default: 8}
-  MANTISSA_WIDTH: {datatype: int, paramtype: vlogparam, default: 23}
-  FP_ROUND_MODE: {datatype: int, paramtype: vlogparam, default: 0}
+  EXPONENT_WIDTH: { datatype: int, paramtype: vlogparam, default: 8 }
+  MANTISSA_WIDTH: { datatype: int, paramtype: vlogparam, default: 23 }
+  FP_ROUND_MODE: { datatype: int, paramtype: vlogparam, default: 0 }
+  EN_LAST_CTRL_PIPE: { datatype: int, paramtype: vlogparam, default: 0 }
+  SYNTH_DC: { datatype: int, paramtype: vlogdefine, default: 1 }
 
 targets:
   default: &default
     filesets:
-      - include
-      - pkg
-      - rtl
+    - include
+    - pkg
+    - rtl
+
+  lint:
+    <<: *default
+    description: Static RTL lint via Verilator
+    flow: lint
+    flow_options:
+      tool: verilator
+      verilator_options:
+      - -Wall
+      - -Wno-PINCONNECTEMPTY
+    toplevel: hsf1_fpadd_pipe
+
   sim:
     <<: *default
+    description: Multi-simulator Cocotb verification
     filesets_append:
-      - cocotb_wrapper
-      - cocotb
-    toplevel: hsf1_cocotb_duv_top
+    - cocotb_wrapper
     flow: sim
-    parameters: &sim_parameters
-      - EXPONENT_WIDTH
-      - MANTISSA_WIDTH
-      - FP_ROUND_MODE
-    flow_options: &xcelium_cocotb
-      tool: xcelium
-      cocotb_module: hsf1_wrapper_test
-      xrun_options:
-        - -timescale
-        - 1ns/1ps
-        - +define+USE_DEFAULT_NETTYPE_WIRE
-    description: Cocotb regression with Xcelium
-  sim_debug:
-    <<: *default
-    filesets_append:
-      - cocotb_wrapper
-      - cocotb
-      - sim_script
-    toplevel: hsf1_cocotb_duv_top
-    flow: sim
-    parameters: *sim_parameters
     flow_options:
-      <<: *xcelium_cocotb
+      tool: verilator
+      cocotb_module: cocotb_hsf1_fpadd_pipe
+      verilator_options:
+      - --timing
+      - -Wall
+      - -Wno-PINCONNECTEMPTY
       xrun_options:
-        - -timescale
-        - 1ns/1ps
-        - +define+USE_DEFAULT_NETTYPE_WIRE
-        - -lwdgen
-        - -coverage all -covoverwrite -covtest hsf1_fpadd_pipe
-    description: Cocotb simulation with waveform and RTL coverage
+      - -timescale
+      - 1ns/1ps
+      vlogan_options:
+      - -timescale=1ns/1ps
+      vcs_options:
+      - -timescale=1ns/1ps
+    parameters:
+    - EXPONENT_WIDTH
+    - MANTISSA_WIDTH
+    - FP_ROUND_MODE
+    - EN_LAST_CTRL_PIPE
+    toplevel: hsf1_fpadd_pipe_tb_wrap
+
+  synth:
+    <<: *default
+    default_tool: synplify
+    filesets_append:
+    - eval_constraint
+    parameters:
+    - EXPONENT_WIDTH
+    - MANTISSA_WIDTH
+    - FP_ROUND_MODE
+    - EN_LAST_CTRL_PIPE
+    toplevel: hsf1_fpadd_pipe
+    tools:
+      synplify:
+        executable: synplify_premier_dp
+        result_file: rev_1/hsf1_fpadd_pipe.edf
+        options:
+          technology: KINTEX-ULTRASCALEPLUS-FPGAS
+          part: XCKU5P
+          package: FFVA676
+          speed_grade: -1-e
+          frequency: 350.0
+          disable_io_insertion: true
+          use_vivado: true
+
+  synth_dc:
+    <<: *default
+    description: ASIC synthesis evaluation via Synopsys Design Compiler
+    default_tool: design_compiler
+    filesets_append:
+    - dc_scripts
+    - asic_eval_constraint_tcbn16
+    parameters:
+    - EXPONENT_WIDTH
+    - MANTISSA_WIDTH
+    - FP_ROUND_MODE
+    - EN_LAST_CTRL_PIPE
+    - SYNTH_DC
+    toplevel: hsf1_fpadd_pipe
+    tools:
+      design_compiler:
+        script_dir: "."
+        dc_script: "synth.tcl"
+        report_dir: "reports"

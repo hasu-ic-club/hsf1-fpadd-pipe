@@ -1,44 +1,38 @@
 //+FHDR--------------------------------------------------------------------
-// Copyright (C) 2025 Hasunosora IC Design Club
-// MIT License
-// Permission is hereby granted, free of charge, to any person obtaining a 
-// copy of this design and associated documentation files (the “Design”), 
-// to deal in the Design without restriction, including without limitation 
-// the rights to use, copy, modify, merge, publish, distribute, sublicense, 
-// and/or sell copies of the Design, and to permit persons to whom the 
-// Design is furnished to do so, subject to the following conditions:
-// The above copyright notice and this permission notice shall be included 
-// in all copies or substantial portions of the Design.
+// Copyright 2025-2026 Hasunosora IC Design Club
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 //
-// THE DESIGN IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, 
-// EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF 
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. 
-// IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, 
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, 
-// TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE 
-// DESIGN OR THE USE OR OTHER DEALINGS IN THE DESIGN.
+// Licensed under the Solderpad Hardware License v 2.1 (the "License");
+// you may not use this file except in compliance with the License, or,
+// at your option, the Apache License version 2.0.
+// You may obtain a copy of the License at
+// https://solderpad.org/licenses/SHL-2.1/
 //-------------------------------------------------------------------------
 // FILE NAME: hsf1_sp_result_gen.sv
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.2
-// VERSION DESCRIPTION: Corner-cases fixed Edition
+// RELEASE VERSION: 0.3
+// VERSION DESCRIPTION: Output packed bypass result and NaN/Inf flags
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
 // 0.1a0      O. Tsusaki    2025/11/26    First Edition
-// 0.2        O. Tsusaki    2026/11/23    Add both operands zero output 
+// 0.2        O. Tsusaki    2026/11/23    Add both operands zero output
+// 0.3        O. Tsusaki    2026/12/16    Output packed bypass result and NaN/Inf flags
 //-------------------------------------------------------------------------
 // PURPOSE: Special result generator for floating point adder
 //
 //-------------------------------------------------------------------------
 // PARAMETERS:
-// PARAMETER NAME      RANGE       DESCRIPTION                 DEFAULT VALUE
-// N/A
+// PARAMETER NAME      RANGE           DESCRIPTION                 DEFAULT VALUE
+// EXPONENT_WIDTH      1-32            Exponent bit width          8
+// MANTISSA_WIDTH      1-128           Mantissa bit width          23
+// FP_ROUND_MODE       fp_round_mode_e Floating point rounding     FP_ROUND_MODE_TIES_TO_EVEN
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
+`include "hsf1_macros.svh"
 
 `ifndef USE_DEFAULT_NETTYPE_WIRE
 `default_nettype none
@@ -48,45 +42,51 @@
 
 // Special result generator for floating point adder
 module hsf1_sp_result_gen
+import hsf1_typedef_pkg::*;
 #(
-    parameter int EXPONENT_WIDTH = 8,
-    parameter int MANTISSA_WIDTH = 23,
+    parameter int             EXPONENT_WIDTH = 8,
+    parameter int             MANTISSA_WIDTH = 23,
+    parameter fp_round_mode_e FP_ROUND_MODE  = FP_ROUND_MODE_TIES_TO_EVEN,
     `LP_MODULE int OP_WIDTH = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH
 )
 (
-    // Input operators
+    // Input operands
     input  logic [OP_WIDTH - 1:0] op_a_in,
     input  logic [OP_WIDTH - 1:0] op_b_in,
 
-    // Special result output
-    output logic                  result_nan,   // Result is NaN (high-priority)
-    output logic                  both_zero,    // Both operators are zero
-    output logic                  result_pass,  // Directly pass operator A or B to result (low-priority)
-    output logic                  pass_a_b,     // Select A or B to pass-through
-    output logic                  result_inf,   // Result is infinity
-
-    // Sideband output
-    output logic                  op_a_denorm,
-    output logic                  op_b_denorm
+    // Special/bypass result output
+    output logic                  result_pass,  // Bypass normal datapath with pass_result
+    output logic [OP_WIDTH - 1:0] pass_result,  // Pre-packed IEEE 754 special/bypass result
+    output logic                  pass_nan,     // Bypass result is NaN
+    output logic                  pass_inf      // Bypass result is Infinity
 );
 
-// Sign of operators
-logic op_a_sign;
-logic op_b_sign;
+`HSF1_FP_TYPEDEF(EXPONENT_WIDTH, MANTISSA_WIDTH);
+`HSF1_MANTISSA_TYPEDEF(MANTISSA_WIDTH);
 
-// Boundary flags of operators
+// For linter
+logic _unused_ok;
+
+fp_s  op_a_fp;
+fp_s  op_b_fp;
+fp_s  pass_result_fp;
+
+// Boundary flags of operands
 logic op_a_nan;
 logic op_a_inf;
+logic op_a_denorm;
 logic op_a_zero;
 logic op_b_nan;
 logic op_b_inf;
+logic op_b_denorm;
 logic op_b_zero;
 
-// Sign extract
-assign op_a_sign   = op_a_in[OP_WIDTH - 1];
-assign op_b_sign   = op_b_in[OP_WIDTH - 1];
+logic both_zero_sign;
 
-// Boundary value detector
+assign op_a_fp     = fp_s'(op_a_in);
+assign op_b_fp     = fp_s'(op_b_in);
+
+// Boundary value detectors
 hsf1_bvd
 #(
     .EXPONENT_WIDTH(EXPONENT_WIDTH),
@@ -100,7 +100,6 @@ bvd_op_a_inst
     .is_denorm(op_a_denorm),
     .is_zero  (op_a_zero  )
 );
-
 
 hsf1_bvd
 #(
@@ -116,23 +115,66 @@ bvd_op_b_inst
     .is_zero  (op_b_zero  )
 );
 
-// Special result determination
-always_comb begin : result_nan_dete
-    if (op_a_nan || op_b_nan) begin
-        result_nan = '1;                    // NaN + ANY = NaN
+// IEEE 754 sign of (+0) + (-0) depends on rounding mode
+`GENERATE_START
+if (FP_ROUND_MODE == FP_ROUND_MODE_TOWARD_NEGATIVE) begin : g_zero_sign_rtn
+    assign both_zero_sign = op_a_fp.sign | op_b_fp.sign;
+end : g_zero_sign_rtn
+else begin : g_zero_sign_other
+    assign both_zero_sign = op_a_fp.sign & op_b_fp.sign;
+end : g_zero_sign_other
+`GENERATE_END
+
+// Special and bypass result resolution
+always_comb begin : sp_result_resolve
+    if (op_a_nan || op_b_nan || (op_a_inf && op_b_inf && (op_a_fp.sign ^ op_b_fp.sign))) begin
+        // NaN or (+Inf) + (-Inf)
+        result_pass    = 1'b1;
+        pass_nan       = 1'b1;
+        pass_inf       = 1'b0;
+        pass_result_fp = '{sign: 1'b0, exp: '1, mantissa: fp_mant_t'(1)};
     end
-    else if (op_a_inf && op_b_inf) begin
-        result_nan = op_a_sign ^ op_b_sign; // Inf - Inf = NaN
+    else if (op_a_inf) begin
+        result_pass    = 1'b1;
+        pass_nan       = 1'b0;
+        pass_inf       = 1'b1;
+        pass_result_fp = '{sign: op_a_fp.sign, exp: '1, mantissa: '0};
+    end
+    else if (op_b_inf) begin
+        result_pass    = 1'b1;
+        pass_nan       = 1'b0;
+        pass_inf       = 1'b1;
+        pass_result_fp = '{sign: op_b_fp.sign, exp: '1, mantissa: '0};
+    end
+    else if (op_a_zero && op_b_zero) begin
+        result_pass    = 1'b1;
+        pass_nan       = 1'b0;
+        pass_inf       = 1'b0;
+        pass_result_fp = '{sign: both_zero_sign, exp: '0, mantissa: '0};
+    end
+    else if (op_a_zero) begin
+        result_pass    = 1'b1;
+        pass_nan       = 1'b0;
+        pass_inf       = 1'b0;
+        pass_result_fp = op_b_fp;
+    end
+    else if (op_b_zero) begin
+        result_pass    = 1'b1;
+        pass_nan       = 1'b0;
+        pass_inf       = 1'b0;
+        pass_result_fp = op_a_fp;
     end
     else begin
-        result_nan = '0;
+        result_pass    = 1'b0;
+        pass_nan       = 1'b0;
+        pass_inf       = 1'b0;
+        pass_result_fp = '0;
     end
-end : result_nan_dete
+end : sp_result_resolve
 
-// Add on 0.2, both zero determination
-assign both_zero   = op_a_zero && op_b_zero;
-assign result_pass = op_a_zero || op_b_zero || op_a_inf || op_b_inf;
-assign pass_a_b    = op_a_zero || op_b_inf;
-assign result_inf  = op_a_inf || op_b_inf;
+assign pass_result = pass_result_fp;
+
+// For linter
+assign _unused_ok  = &{1'b0, op_a_denorm, op_b_denorm};
 
 endmodule : hsf1_sp_result_gen

@@ -1,8 +1,6 @@
 +dvt_init+xcelium.xrun -top hsf1_fpadd_pipe
 proj/pkg/*.sv
 proj/rtl/**/*.sv
-fusesoc_libraries/hasunosora-hdl-infra.git/proj/pkg/**/*.sv
-fusesoc_libraries/hasunosora-hdl-infra.git/proj/if/**/*.sv
-fusesoc_libraries/hasunosora-hdl-infra.git/proj/rtl/**/*.sv
+fusesoc_libraries/hasunosora-hdl-infra.git/proj/**/*.sv
 +incdir+proj/include
-+incdir+fusesoc_libraries/hasunosora-hdl-infra.git/proj/include
++incdir+fusesoc_libraries/hasunosora-hdl-infra.git/proj/infra/include/include
