@@ -12,8 +12,8 @@
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.3
-// VERSION DESCRIPTION: Datapath and pipeline control optimization
+// RELEASE VERSION: 0.4
+// VERSION DESCRIPTION: Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
@@ -33,6 +33,10 @@
 //                                        - Update inter-stage connections for the
 //                                          optimized preproc, ALU, and postproc
 //                                          stages.
+// 0.4        O. Tsusaki    2026/12/16    Add EN_DAZ_FTZ_MODE support
+//                                        - Add optional DAZ/FTZ parameter and
+//                                          propagate it to preproc, ALU, and
+//                                          postproc stages.
 //-------------------------------------------------------------------------
 // PURPOSE: Pipelined floating-point adder
 //
@@ -43,6 +47,7 @@
 // MANTISSA_WIDTH    1-128           Mantissa bit width             23
 // FP_ROUND_MODE     fp_round_mode_e Floating point rounding mode   FP_ROUND_MODE_TIES_TO_EVEN
 // EN_LAST_CTRL_PIPE bool_e          Register READY on last stage   BOOL_FALSE
+// EN_DAZ_FTZ_MODE   bool_e          Enable DAZ/FTZ mode            BOOL_FALSE
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
@@ -63,6 +68,7 @@ import hsf1_typedef_pkg::*;
     parameter int             MANTISSA_WIDTH    = 23,
     parameter fp_round_mode_e FP_ROUND_MODE     = FP_ROUND_MODE_TIES_TO_EVEN,
     parameter bool_e          EN_LAST_CTRL_PIPE = BOOL_FALSE,
+    parameter bool_e          EN_DAZ_FTZ_MODE   = BOOL_FALSE,
     `LP_MODULE int OP_WIDTH = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH
 )
 (
@@ -163,9 +169,10 @@ assign op_ready      = pipe_en;
 // Stage I: Pre-process stage
 hsf1_preproc
 #(
-    .EXPONENT_WIDTH(EXPONENT_WIDTH),
-    .MANTISSA_WIDTH(MANTISSA_WIDTH),
-    .FP_ROUND_MODE (FP_ROUND_MODE )
+    .EXPONENT_WIDTH (EXPONENT_WIDTH ),
+    .MANTISSA_WIDTH (MANTISSA_WIDTH ),
+    .FP_ROUND_MODE  (FP_ROUND_MODE  ),
+    .EN_DAZ_FTZ_MODE(EN_DAZ_FTZ_MODE)
 )
 preproc_inst
 (
@@ -192,8 +199,9 @@ preproc_alu_pipe_inst
 // Stage II: ALU
 hsf1_alu
 #(
-    .EXPONENT_WIDTH(EXPONENT_WIDTH),
-    .MANTISSA_WIDTH(MANTISSA_WIDTH)
+    .EXPONENT_WIDTH (EXPONENT_WIDTH ),
+    .MANTISSA_WIDTH (MANTISSA_WIDTH ),
+    .EN_DAZ_FTZ_MODE(EN_DAZ_FTZ_MODE)
 )
 alu_inst
 (
@@ -223,9 +231,10 @@ alu_postproc_pipe_inst
 // Stage III: Post-process
 hsf1_postproc
 #(
-    .EXPONENT_WIDTH(EXPONENT_WIDTH),
-    .MANTISSA_WIDTH(MANTISSA_WIDTH),
-    .FP_ROUND_MODE (FP_ROUND_MODE )
+    .EXPONENT_WIDTH (EXPONENT_WIDTH ),
+    .MANTISSA_WIDTH (MANTISSA_WIDTH ),
+    .FP_ROUND_MODE  (FP_ROUND_MODE  ),
+    .EN_DAZ_FTZ_MODE(EN_DAZ_FTZ_MODE)
 )
 postproc_inst
 (

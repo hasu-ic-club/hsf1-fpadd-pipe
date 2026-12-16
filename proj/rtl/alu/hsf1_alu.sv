@@ -12,8 +12,8 @@
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.3
-// VERSION DESCRIPTION: ALU datapath optimization
+// RELEASE VERSION: 0.4
+// VERSION DESCRIPTION: Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
@@ -32,6 +32,7 @@
 //                                          parallel with mantissa addition.
 //                                        - Narrow the bypass mux to only the
 //                                          mantissa fraction bits.
+// 0.4        O. Tsusaki    2026/12/16    Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // PURPOSE: Arithmetic logic unit (stage) for pipelined floating point adder
 //
@@ -40,6 +41,7 @@
 // PARAMETER NAME  RANGE           DESCRIPTION             DEFAULT VALUE
 // EXPONENT_WIDTH  1-32            Exponent bit width      8
 // MANTISSA_WIDTH  1-128           Mantissa bit width      23
+// EN_DAZ_FTZ_MODE bool_e          Enable DAZ/FTZ mode     BOOL_FALSE
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
@@ -54,9 +56,11 @@
 // Arithmetic logic unit (stage) for pipelined floating point adder
 module hsf1_alu
 import hsf1_typedef_pkg::*;
+import hs_ifr_misc_typedefs_pkg::*;
 #(
-    parameter int EXPONENT_WIDTH = 8,
-    parameter int MANTISSA_WIDTH = 23,
+    parameter int    EXPONENT_WIDTH  = 8,
+    parameter int    MANTISSA_WIDTH  = 23,
+    parameter bool_e EN_DAZ_FTZ_MODE = BOOL_FALSE,
     `LP_MODULE int ALIGNED_WIDTH  = MANTISSA_WIDTH + 1 + $bits(grs_s),
     `LP_MODULE int LZC_DATA_WIDTH = MANTISSA_WIDTH + 2,
     `LP_MODULE int LZC_WIDTH      = $clog2(LZC_DATA_WIDTH + 1),
@@ -170,8 +174,16 @@ assign flags_out.mant_sum_zero               = lzc_all_zero && !sum_carry_out;
 
 // Exponent adjustment and shift limit
 assign exp_plus1                             = exp_result_in + fp_exp_t'(1);
-assign exp_limit_out                         = exp_result_in[SFT_WIDTH - 1:0] - sft_t'(1);
 assign exp_result_out                        = (!flags_in.result_pass && sum_carry_out) ? exp_plus1 : exp_result_in;
+
+`GENERATE_START
+if (EN_DAZ_FTZ_MODE == BOOL_FALSE) begin : g_prec_exp_limit
+    assign exp_limit_out = exp_result_in[SFT_WIDTH - 1:0] - sft_t'(1);
+end : g_prec_exp_limit
+else begin : g_ftz_exp_limit
+    assign exp_limit_out = '0;
+end : g_ftz_exp_limit
+`GENERATE_END
 
 // Mantissa sum and GRS extraction
 always_comb begin : mant_grs_sel

@@ -12,14 +12,15 @@
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.3
-// VERSION DESCRIPTION: Output packed bypass result and NaN/Inf flags
+// RELEASE VERSION: 0.4
+// VERSION DESCRIPTION: Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
 // 0.1a0      O. Tsusaki    2025/11/26    First Edition
 // 0.2        O. Tsusaki    2026/11/23    Add both operands zero output
 // 0.3        O. Tsusaki    2026/12/16    Output packed bypass result and NaN/Inf flags
+// 0.4        O. Tsusaki    2026/12/16    Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // PURPOSE: Special result generator for floating point adder
 //
@@ -29,6 +30,7 @@
 // EXPONENT_WIDTH      1-32            Exponent bit width          8
 // MANTISSA_WIDTH      1-128           Mantissa bit width          23
 // FP_ROUND_MODE       fp_round_mode_e Floating point rounding     FP_ROUND_MODE_TIES_TO_EVEN
+// EN_DAZ_FTZ_MODE     bool_e          Enable DAZ/FTZ mode         BOOL_FALSE
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
@@ -43,10 +45,12 @@
 // Special result generator for floating point adder
 module hsf1_sp_result_gen
 import hsf1_typedef_pkg::*;
+import hs_ifr_misc_typedefs_pkg::*;
 #(
-    parameter int             EXPONENT_WIDTH = 8,
-    parameter int             MANTISSA_WIDTH = 23,
-    parameter fp_round_mode_e FP_ROUND_MODE  = FP_ROUND_MODE_TIES_TO_EVEN,
+    parameter int             EXPONENT_WIDTH  = 8,
+    parameter int             MANTISSA_WIDTH  = 23,
+    parameter fp_round_mode_e FP_ROUND_MODE   = FP_ROUND_MODE_TIES_TO_EVEN,
+    parameter bool_e          EN_DAZ_FTZ_MODE = BOOL_FALSE,
     `LP_MODULE int OP_WIDTH = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH
 )
 (
@@ -89,8 +93,9 @@ assign op_b_fp     = fp_s'(op_b_in);
 // Boundary value detectors
 hsf1_bvd
 #(
-    .EXPONENT_WIDTH(EXPONENT_WIDTH),
-    .MANTISSA_WIDTH(MANTISSA_WIDTH)
+    .EXPONENT_WIDTH (EXPONENT_WIDTH ),
+    .MANTISSA_WIDTH (MANTISSA_WIDTH ),
+    .EN_DAZ_FTZ_MODE(EN_DAZ_FTZ_MODE)
 )
 bvd_op_a_inst
 (
@@ -103,8 +108,9 @@ bvd_op_a_inst
 
 hsf1_bvd
 #(
-    .EXPONENT_WIDTH(EXPONENT_WIDTH),
-    .MANTISSA_WIDTH(MANTISSA_WIDTH)
+    .EXPONENT_WIDTH (EXPONENT_WIDTH ),
+    .MANTISSA_WIDTH (MANTISSA_WIDTH ),
+    .EN_DAZ_FTZ_MODE(EN_DAZ_FTZ_MODE)
 )
 bvd_op_b_inst
 (

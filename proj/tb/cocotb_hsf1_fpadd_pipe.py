@@ -42,6 +42,7 @@ class Format:
     mant_bits: int
     mode: Rounding
     en_last_ctrl_pipe: bool
+    en_daz_ftz_mode: bool
     latency: int
 
     @property
@@ -87,6 +88,7 @@ async def _read_format(duv) -> Format:
         mant_bits=read_uint(duv.tb_mantissa_width),
         mode=Rounding(read_uint(duv.tb_fp_round_mode)),
         en_last_ctrl_pipe=bool(read_uint(duv.tb_en_last_ctrl_pipe)),
+        en_daz_ftz_mode=bool(read_uint(duv.tb_en_daz_ftz_mode)),
         latency=read_uint(duv.tb_pipeline_latency),
     )
 
@@ -109,14 +111,17 @@ async def _make_testbench(
     cfg = get_sim_config()
     context = (
         f"E={fmt.exp_bits} M={fmt.mant_bits} mode={fmt.mode.name} "
-        f"ctrl_pipe={int(fmt.en_last_ctrl_pipe)} lat={fmt.latency} seed={cfg.seed}"
+        f"ctrl_pipe={int(fmt.en_last_ctrl_pipe)} daz_ftz={int(fmt.en_daz_ftz_mode)} "
+        f"lat={fmt.latency} seed={cfg.seed}"
     )
     cocotb.log.info("Test %s: %s", tag, context)
 
     def ref_model_add(a: int, b: int) -> int:
         fp_a = FloatingPoint(fmt.mant_bits, fmt.exp_bits, a)
         fp_b = FloatingPoint(fmt.mant_bits, fmt.exp_bits, b)
-        return FloatingPoint.add(fp_a, fp_b, fmt.mode).get_binary()
+        return FloatingPoint.add(
+            fp_a, fp_b, fmt.mode, en_daz_ftz=fmt.en_daz_ftz_mode
+        ).get_binary()
 
     bench = FpaddTestbench(
         duv,

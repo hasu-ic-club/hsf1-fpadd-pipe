@@ -1,5 +1,13 @@
 # Changes of HSF1-FPADD-PIPE
 
+## v0.4, Dec 16, 2026
+Added optional DAZ/FTZ mode (`EN_DAZ_FTZ_MODE`) to reduce area and shorten critical paths when subnormal support is not needed.
+
+- Preproc: Classified `exp == 0` inputs as zero directly in boundary detection without input mantissa masking, and removed hidden-bit zero checks and subnormal exponent muxes from the main path.
+- ALU: Tied `exp_limit_out` to zero in DAZ/FTZ mode to drop the subnormal shift-limit subtractor and pipeline registers.
+- Postproc: Flushed underflowing results (`lzc >= exp`) to signed zero and drove the left-shift amount directly from LZC, removing exponent range checks and `lzc < exp` from the shifter path.
+- Verification: Updated reference model and extended the Cocotb regression matrix with DAZ/FTZ cases.
+
 ## v0.3, Dec 16, 2026
 
 ### Optimization

@@ -12,8 +12,8 @@
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.3
-// VERSION DESCRIPTION: Postprocess datapath optimization
+// RELEASE VERSION: 0.4
+// VERSION DESCRIPTION: Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
@@ -34,6 +34,12 @@
 //                                        - Drive NaN/Inf exception outputs from
 //                                          propagated flags instead of running BVD
 //                                          on the packed result.
+// 0.4        O. Tsusaki    2026/12/16    Add EN_DAZ_FTZ_MODE support
+//                                        - Flush underflowing results (lzc >= exp)
+//                                          to signed zero when DAZ/FTZ is enabled.
+//                                        - Drive left-shift amount directly from
+//                                          LZC, removing exp range checks and
+//                                          lzc < exp from the shifter path.
 //-------------------------------------------------------------------------
 // PURPOSE: Postprocess stage of pipelined floating point adder
 //
@@ -44,6 +50,7 @@
 // MANTISSA_WIDTH  1-128           Mantissa bit width      23
 // FP_ROUND_MODE   fp_round_mode_e Floating point rounding FP_ROUND_MODE_TIES_TO_EVEN
 //                                 mode
+// EN_DAZ_FTZ_MODE bool_e          Enable DAZ/FTZ mode     BOOL_FALSE
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
@@ -58,10 +65,12 @@
 // Postprocess stage of pipelined floating point adder
 module hsf1_postproc
 import hsf1_typedef_pkg::*;
+import hs_ifr_misc_typedefs_pkg::*;
 #(
-    parameter int             EXPONENT_WIDTH = 8,
-    parameter int             MANTISSA_WIDTH = 23,
-    parameter fp_round_mode_e FP_ROUND_MODE  = FP_ROUND_MODE_TIES_TO_EVEN,
+    parameter int             EXPONENT_WIDTH  = 8,
+    parameter int             MANTISSA_WIDTH  = 23,
+    parameter fp_round_mode_e FP_ROUND_MODE   = FP_ROUND_MODE_TIES_TO_EVEN,
+    parameter bool_e          EN_DAZ_FTZ_MODE = BOOL_FALSE,
     `LP_MODULE int OP_WIDTH       = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH,
     `LP_MODULE int LZC_DATA_WIDTH = MANTISSA_WIDTH + 2,
     `LP_MODULE int LZC_WIDTH      = $clog2(LZC_DATA_WIDTH + 1),
@@ -101,9 +110,6 @@ logic                     _unused_ok;
 
 // Normalization shift control
 logic                     hidden_bit;
-logic                     exp_gt_one;
-logic                     exp_ge_3;
-logic                     need_lshift;
 logic                     lzc_lt_exp;
 sft_t                     lshift_amount;
 logic                     sft_ge_2;
@@ -121,27 +127,19 @@ logic                     eff_exp_carry;
 sft_guard_mant_t          lshifted_ext;
 fp_mant_t                 lshifted_mant;
 
-// Exponent, overflow, and packed result
+// Exponent, overflow/underflow, and packed result
 fp_exp_t                  ralign_exp;
 fp_exp_t                  result_exp;
 fp_mant_t                 result_mant;
+logic                     finite_udfl;
 logic                     finite_ovfl;
 logic                     ovfl_to_inf;
 fp_s                      result_fp;
 
 assign hidden_bit           = mant_in[MANTISSA_WIDTH];
 
-`GENERATE_START
-if (EXPONENT_WIDTH > 1) begin : g_exp_range_gt1
-    assign exp_gt_one = exp_in >= fp_exp_t'(2);
-    assign exp_ge_3   = exp_in >= fp_exp_t'(3);
-end : g_exp_range_gt1
-else begin : g_exp_range_eq1
-    assign exp_gt_one = 1'b0;
-    assign exp_ge_3   = 1'b0;
-end : g_exp_range_eq1
-
 // Compare LZC against exponent
+`GENERATE_START
 if (EXPONENT_WIDTH > LZC_WIDTH) begin : g_exp_wider_than_lzc
     logic exp_high_nonzero;
 
@@ -151,20 +149,42 @@ end : g_exp_wider_than_lzc
 else begin : g_exp_narrower_or_eq_lzc
     assign lzc_lt_exp       = lzc_in < lzc_t'(exp_in);
 end : g_exp_narrower_or_eq_lzc
+
+if (EN_DAZ_FTZ_MODE == BOOL_FALSE) begin : g_prec_norm_ctrl
+    logic exp_gt_one;
+    logic exp_ge_3;
+    logic need_lshift;
+
+    if (EXPONENT_WIDTH > 1) begin : g_exp_range_gt1
+        assign exp_gt_one = exp_in >= fp_exp_t'(2);
+        assign exp_ge_3   = exp_in >= fp_exp_t'(3);
+    end : g_exp_range_gt1
+    else begin : g_exp_range_eq1
+        assign exp_gt_one = 1'b0;
+        assign exp_ge_3   = 1'b0;
+    end : g_exp_range_eq1
+
+    assign need_lshift      = !hidden_bit && exp_gt_one;
+    assign sft_ge_2         = !hidden_bit && exp_ge_3 && (|lzc_in[LZC_WIDTH - 1:1]);
+    assign sft_eq_1         = need_lshift && !sft_ge_2;
+    assign finite_udfl      = 1'b0;
+
+    always_comb begin : lshift_amount_sel
+        if (need_lshift) begin
+            lshift_amount = lzc_lt_exp ? lzc_in[SFT_WIDTH - 1:0] : exp_limit_in;
+        end
+        else begin
+            lshift_amount = '0;
+        end
+    end : lshift_amount_sel
+end : g_prec_norm_ctrl
+else begin : g_ftz_norm_ctrl
+    assign sft_ge_2         = !hidden_bit && (|lzc_in[LZC_WIDTH - 1:1]);
+    assign sft_eq_1         = !hidden_bit && !(|lzc_in[LZC_WIDTH - 1:1]);
+    assign lshift_amount    = lzc_in[SFT_WIDTH - 1:0];
+    assign finite_udfl      = !hidden_bit && !lzc_lt_exp;
+end : g_ftz_norm_ctrl
 `GENERATE_END
-
-assign need_lshift          = !hidden_bit && exp_gt_one;
-assign sft_ge_2             = !hidden_bit && exp_ge_3 && (|lzc_in[LZC_WIDTH - 1:1]);
-assign sft_eq_1             = need_lshift && !sft_ge_2;
-
-always_comb begin : lshift_amount_sel
-    if (need_lshift) begin
-        lshift_amount = lzc_lt_exp ? lzc_in[SFT_WIDTH - 1:0] : exp_limit_in;
-    end
-    else begin
-        lshift_amount = '0;
-    end
-end : lshift_amount_sel
 
 // Rounding path (shift <= 1)
 assign mant_sft01           = sft_eq_1 ?
@@ -209,27 +229,34 @@ lshift_inst
 assign lshifted_mant        = lshifted_ext[1 +: MANTISSA_WIDTH];
 
 // Normalized exponent prior to rounding carry
-always_comb begin : ralign_exp_sel
-    if (hidden_bit) begin
-        ralign_exp = exp_in;
-    end
-    else if (lzc_lt_exp) begin
-        ralign_exp = exp_in - fp_exp_t'(lzc_in);
-    end
-    else begin
-        // Subnormal result
-        ralign_exp = '0;
-    end
-end : ralign_exp_sel
+`GENERATE_START
+if (EN_DAZ_FTZ_MODE == BOOL_FALSE) begin : g_prec_ralign_exp
+    always_comb begin : ralign_exp_sel
+        if (hidden_bit) begin
+            ralign_exp = exp_in;
+        end
+        else if (lzc_lt_exp) begin
+            ralign_exp = exp_in - fp_exp_t'(lzc_in);
+        end
+        else begin
+            // Subnormal result
+            ralign_exp = '0;
+        end
+    end : ralign_exp_sel
+end : g_prec_ralign_exp
+else begin : g_ftz_ralign_exp
+    assign ralign_exp       = hidden_bit ? exp_in : (exp_in - fp_exp_t'(lzc_in));
+end : g_ftz_ralign_exp
+`GENERATE_END
 
 // Overflow detection
 `GENERATE_START
 if (EXPONENT_WIDTH > 1) begin : g_multi_bit_exp_ovfl
-    assign finite_ovfl = !flags_in.result_pass && !flags_in.mant_sum_zero && hidden_bit &&
+    assign finite_ovfl      = !flags_in.result_pass && !flags_in.mant_sum_zero && hidden_bit &&
         ((exp_in == MAX_EXPONENT) || (exp_carry && (exp_in == EDGE_EXPONENT)));
 end : g_multi_bit_exp_ovfl
 else begin : g_single_bit_exp_ovfl
-    assign finite_ovfl = !flags_in.result_pass && !flags_in.mant_sum_zero &&
+    assign finite_ovfl      = !flags_in.result_pass && !flags_in.mant_sum_zero &&
         (hidden_bit ? (exp_in == MAX_EXPONENT) : eff_exp_carry);
 end : g_single_bit_exp_ovfl
 `GENERATE_END
@@ -254,6 +281,11 @@ always_comb begin : result_mux
         result_fp.exp      = '0;
         result_fp.mantissa = '0;
     end
+    else if (finite_udfl) begin
+        result_fp.sign     = flags_in.result_sign;
+        result_fp.exp      = '0;
+        result_fp.mantissa = '0;
+    end
     else if (finite_ovfl) begin
         result_fp.sign     = flags_in.result_sign;
         result_fp.exp      = ovfl_to_inf ? MAX_EXPONENT : EDGE_EXPONENT;
@@ -271,10 +303,18 @@ assign result_out           = result_fp;
 // Exception flags output
 assign exception_out.is_nan = flags_in.result_pass && flags_in.pass_nan;
 assign exception_out.is_inf = (flags_in.result_pass && flags_in.pass_inf) ||
-    (finite_ovfl && ovfl_to_inf);
+    (!finite_udfl && finite_ovfl && ovfl_to_inf);
 
 // For linter
-assign _unused_ok           = &{1'b0, rnd_mant[MANTISSA_WIDTH],
-        lshifted_ext[MANTISSA_WIDTH + 1], lshifted_ext[0]};
+`GENERATE_START
+if (EN_DAZ_FTZ_MODE == BOOL_FALSE) begin : g_prec_unused_ok
+    assign _unused_ok       = &{1'b0, rnd_mant[MANTISSA_WIDTH],
+            lshifted_ext[MANTISSA_WIDTH + 1], lshifted_ext[0]};
+end : g_prec_unused_ok
+else begin : g_ftz_unused_ok
+    assign _unused_ok       = &{1'b0, exp_limit_in, rnd_mant[MANTISSA_WIDTH],
+            lshifted_ext[MANTISSA_WIDTH + 1], lshifted_ext[0]};
+end : g_ftz_unused_ok
+`GENERATE_END
 
 endmodule : hsf1_postproc

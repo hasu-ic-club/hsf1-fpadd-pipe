@@ -122,3 +122,29 @@ cases:
 # Targeted case enabling last-stage control pipeline registers
 - id: fp32_rne_last_ctrl_pipe
   params: { EXPONENT_WIDTH: 8, MANTISSA_WIDTH: 23, FP_ROUND_MODE: 0, EN_LAST_CTRL_PIPE: 1 }
+
+# DAZ/FTZ mode cases
+- id: fp32_rne_daz_ftz
+  params: { EXPONENT_WIDTH: 8, MANTISSA_WIDTH: 23, FP_ROUND_MODE: 0, EN_DAZ_FTZ_MODE: 1 }
+- id: fp32_rtz_daz_ftz
+  params: { EXPONENT_WIDTH: 8, MANTISSA_WIDTH: 23, FP_ROUND_MODE: 1, EN_DAZ_FTZ_MODE: 1 }
+- id: fp32_rtp_daz_ftz
+  params: { EXPONENT_WIDTH: 8, MANTISSA_WIDTH: 23, FP_ROUND_MODE: 2, EN_DAZ_FTZ_MODE: 1 }
+- id: fp32_rtn_daz_ftz
+  params: { EXPONENT_WIDTH: 8, MANTISSA_WIDTH: 23, FP_ROUND_MODE: 3, EN_DAZ_FTZ_MODE: 1 }
+- id: bf16_rne_daz_ftz
+  params: { EXPONENT_WIDTH: 8, MANTISSA_WIDTH: 7, FP_ROUND_MODE: 0, EN_DAZ_FTZ_MODE: 1 }
+- id: fp4_e2m1_rne_daz_ftz
+  params: { EXPONENT_WIDTH: 2, MANTISSA_WIDTH: 1, FP_ROUND_MODE: 0, EN_DAZ_FTZ_MODE: 1 }
+- id: fp4_e2m1_rtz_daz_ftz
+  params: { EXPONENT_WIDTH: 2, MANTISSA_WIDTH: 1, FP_ROUND_MODE: 1, EN_DAZ_FTZ_MODE: 1 }
+- id: fp4_e2m1_rtp_daz_ftz
+  params: { EXPONENT_WIDTH: 2, MANTISSA_WIDTH: 1, FP_ROUND_MODE: 2, EN_DAZ_FTZ_MODE: 1 }
+- id: fp4_e2m1_rtn_daz_ftz
+  params: { EXPONENT_WIDTH: 2, MANTISSA_WIDTH: 1, FP_ROUND_MODE: 3, EN_DAZ_FTZ_MODE: 1 }
+- id: e1m3_rne_daz_ftz
+  params: { EXPONENT_WIDTH: 1, MANTISSA_WIDTH: 3, FP_ROUND_MODE: 0, EN_DAZ_FTZ_MODE: 1 }
+- id: e3m1_rne_daz_ftz
+  params: { EXPONENT_WIDTH: 3, MANTISSA_WIDTH: 1, FP_ROUND_MODE: 0, EN_DAZ_FTZ_MODE: 1 }
+- id: e2m6_rne_daz_ftz
+  params: { EXPONENT_WIDTH: 2, MANTISSA_WIDTH: 6, FP_ROUND_MODE: 0, EN_DAZ_FTZ_MODE: 1 }

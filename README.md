@@ -22,6 +22,7 @@ See the [CHANGES](CHANGES.md) file for the full update log.
   - Round Toward Positive Infinity (`2`)
   - Round Toward Negative Infinity (`3`)
 - Optional last-stage control pipeline registers (`EN_LAST_CTRL_PIPE`) to break `READY` timing paths
+- Optional DAZ/FTZ mode (`EN_DAZ_FTZ_MODE`) to flush subnormal inputs and underflowing results to signed zero
 - Full IEEE 754 exception handling for NaN, Infinity, signed zeros, and subnormal operands/results
 - Multi-simulator Cocotb verification (Verilator, Cadence Xcelium, Synopsys VCS) and multi-tool static lint (Slang, Verilator, Verible)
 
@@ -142,12 +143,14 @@ For `synth_dc`, [`proj/scripts/dc/synth.tcl`](proj/scripts/dc/synth.tcl) also re
 | `MANTISSA_WIDTH` | `23` | Mantissa bit width (1–128) |
 | `FP_ROUND_MODE` | `0` | `0`: RNE (ties to even), `1`: RTZ, `2`: RTP (+inf), `3`: RTN (-inf) |
 | `EN_LAST_CTRL_PIPE` | `0` | `0`: combinational `READY`, `1`: register `READY` on the last stage |
+| `EN_DAZ_FTZ_MODE` | `0` | `0`: IEEE 754 subnormals, `1`: flush subnormal inputs (DAZ) and underflowing results (FTZ) to signed zero |
 
 ## Testing
 
 The regression manifest [`proj/tb/cases.yaml`](proj/tb/cases.yaml) covers:
 - **Formats across all 4 rounding modes**: FP64 (`11:52`), FP32 (`8:23`), FP16 (`5:10`), BF16 (`8:7`), FP8 E4M3 (`4:3`), FP8 E5M2 (`5:2`), FP4 E2M1 (`2:1`), `E=1` edge (`1:3`), and `M=1` edge (`3:1`)
 - **Control-pipe coverage**: `fp32_rne_last_ctrl_pipe` (`EN_LAST_CTRL_PIPE = 1`)
+- **DAZ/FTZ coverage**: `EN_DAZ_FTZ_MODE = 1` across FP32 (all 4 rounding modes), BF16, FP4 E2M1 (all 4 rounding modes), `E=1`, `M=1`, and narrow-exponent (`2:6`) formats
 
 Each configuration runs the same 5 Cocotb tests in [`proj/tb/cocotb_hsf1_fpadd_pipe.py`](proj/tb/cocotb_hsf1_fpadd_pipe.py) against the arbitrary-precision Python reference model [`proj/tb/floating_point.py`](proj/tb/floating_point.py), checking the sum bits along with the NaN, infinity, and exception flags:
 

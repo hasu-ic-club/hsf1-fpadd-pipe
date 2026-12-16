@@ -12,12 +12,13 @@
 // AUTHOR:    Onodera Tsusaki
 // EMAIL:     apertureelectronic@outlook.com
 //-------------------------------------------------------------------------
-// RELEASE VERSION: 0.1a0
-// VERSION DESCRIPTION: First Edition
+// RELEASE VERSION: 0.2
+// VERSION DESCRIPTION: Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // RELEASES:
 // VERSION    AUTHOR        RELEASE DATE  DESCRIPTION
 // 0.1a0      O. Tsusaki    2025/11/26    First Edition
+// 0.2        O. Tsusaki    2026/12/16    Add EN_DAZ_FTZ_MODE support
 //-------------------------------------------------------------------------
 // PURPOSE: Floating-point boundary value detector
 //
@@ -26,6 +27,7 @@
 // PARAMETER NAME      RANGE       DESCRIPTION                 DEFAULT VALUE
 // EXPONENT_WIDTH      1-32        Bit width of exponent       8
 // MANTISSA_WIDTH      1-128       Bit width of mantissa       23
+// EN_DAZ_FTZ_MODE     bool_e      Enable DAZ/FTZ mode         BOOL_FALSE
 //-FHDR--------------------------------------------------------------------
 
 `include "hs_ifr_global.svh"
@@ -39,9 +41,11 @@
 
 // Floating-point boundary value detector
 module hsf1_bvd
+import hs_ifr_misc_typedefs_pkg::*;
 #(
-    parameter int EXPONENT_WIDTH = 8,
-    parameter int MANTISSA_WIDTH = 23,
+    parameter int    EXPONENT_WIDTH  = 8,
+    parameter int    MANTISSA_WIDTH  = 23,
+    parameter bool_e EN_DAZ_FTZ_MODE = BOOL_FALSE,
     `LP_MODULE int OP_WIDTH = 1 + EXPONENT_WIDTH + MANTISSA_WIDTH
 )
 (
@@ -77,8 +81,17 @@ assign mantissa_not_zero = |op_in_fp.mantissa;
 // Boundary value detection
 assign is_nan            = exp_all_ones && mantissa_not_zero;   // Exponent max and mantissa not zero
 assign is_inf            = exp_all_ones && ~mantissa_not_zero;  // Exponent max and mantissa zero
-assign is_denorm         = exp_zero && mantissa_not_zero;       // Exponent zero but mantissa not zero
-assign is_zero           = exp_zero && !mantissa_not_zero;      // Mantissa and exponent zero
+
+`GENERATE_START
+if (EN_DAZ_FTZ_MODE == BOOL_FALSE) begin : g_prec_zero_det
+    assign is_denorm = exp_zero && mantissa_not_zero;           // Exponent zero but mantissa not zero
+    assign is_zero   = exp_zero && !mantissa_not_zero;          // Mantissa and exponent zero
+end : g_prec_zero_det
+else begin : g_daz_zero_det
+    assign is_denorm = 1'b0;
+    assign is_zero   = exp_zero;
+end : g_daz_zero_det
+`GENERATE_END
 
 // For linter
 assign _unused_ok        = &{1'b0, op_in_fp.sign};

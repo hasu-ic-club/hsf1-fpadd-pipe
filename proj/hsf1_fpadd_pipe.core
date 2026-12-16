@@ -4,7 +4,7 @@ CAPI=2:
 # Solderpad Hardware License, Version 2.1, see LICENSE.SHL-2.1 for details.
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 
-name: hasunosora:arith:fpadd_pipe:0.3
+name: hasunosora:arith:fpadd_pipe:0.4
 description: Pipelined Parameterized Precision Floating Point Adder
 
 filesets:
@@ -64,6 +64,7 @@ parameters:
   MANTISSA_WIDTH: { datatype: int, paramtype: vlogparam, default: 23 }
   FP_ROUND_MODE: { datatype: int, paramtype: vlogparam, default: 0 }
   EN_LAST_CTRL_PIPE: { datatype: int, paramtype: vlogparam, default: 0 }
+  EN_DAZ_FTZ_MODE: { datatype: int, paramtype: vlogparam, default: 0 }
   SYNTH_DC: { datatype: int, paramtype: vlogdefine, default: 1 }
 
 targets:
@@ -109,6 +110,7 @@ targets:
     - MANTISSA_WIDTH
     - FP_ROUND_MODE
     - EN_LAST_CTRL_PIPE
+    - EN_DAZ_FTZ_MODE
     toplevel: hsf1_fpadd_pipe_tb_wrap
 
   synth:
@@ -121,6 +123,7 @@ targets:
     - MANTISSA_WIDTH
     - FP_ROUND_MODE
     - EN_LAST_CTRL_PIPE
+    - EN_DAZ_FTZ_MODE
     toplevel: hsf1_fpadd_pipe
     tools:
       synplify:
@@ -147,6 +150,7 @@ targets:
     - MANTISSA_WIDTH
     - FP_ROUND_MODE
     - EN_LAST_CTRL_PIPE
+    - EN_DAZ_FTZ_MODE
     - SYNTH_DC
     toplevel: hsf1_fpadd_pipe
     tools:

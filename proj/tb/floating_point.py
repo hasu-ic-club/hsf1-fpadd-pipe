@@ -217,11 +217,22 @@ class FloatingPoint:
         return FloatingPoint.add(self, other, FloatingPointRoundingMode.NEAREST_EVEN)
 
     @staticmethod
-    def add(a, b, 
-            rounding_mode: FloatingPointRoundingMode = FloatingPointRoundingMode.NEAREST_EVEN):
+    def add(
+        a,
+        b,
+        rounding_mode: FloatingPointRoundingMode = FloatingPointRoundingMode.NEAREST_EVEN,
+        en_daz_ftz: bool = False,
+    ):
         assert a.M == b.M and a.E == b.E, "Floating point formats must match for addition."
         M = a.M
         E = a.E
+
+        if en_daz_ftz:
+            # DAZ: flush subnormal inputs to zero while preserving sign bits.
+            if a.is_sub_normalized():
+                a = FloatingPoint.ZERO(M, E, a.get_sign())
+            if b.is_sub_normalized():
+                b = FloatingPoint.ZERO(M, E, b.get_sign())
 
         # NaN, Infinity, Zero handling
         #  1. NaN + ANY = NaN
@@ -313,6 +324,10 @@ class FloatingPoint:
             total_bits = hidden_bit + 1
             leading_zeros = total_bits - sum_value.bit_length()
             res_exponent -= leading_zeros
+
+        # Pre-rounding FTZ flushes any non-zero result with normalized exponent < 1 to signed zero.
+        if en_daz_ftz and res_exponent < 1:
+            return FloatingPoint.ZERO(M, E, res_sign)
 
         # Use exponent 1 for subnormal scaling, then apply the net shift once.
         if res_exponent < 1:
